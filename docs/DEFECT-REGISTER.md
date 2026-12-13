@@ -103,3 +103,16 @@ coverage checklist: [QA-COVERAGE-rc.5.md](QA-COVERAGE-rc.5.md).
 | DEF-RC5-05 | Medium | Capture panel | Tab focus disappeared onto the hidden "Undo" link of the reset notice; Capture, Library, Editor and the options below were not reachable with Tab | Hyperlink inside a collapsed TextBlock stays a tab stop | Link focusable only while the notice is shown | `462f448`; run 187 |
 | DEF-RC5-06 | Low | Editor toolbar | At 175 % (two-row toolbar) Blur, Pixelate and Crop not reachable with the arrow keys | WPF spatial arrow navigation stops at the end of a wrapped row | Arrow keys step through the tools in order | `462f448`; run 187 |
 | DEF-RC5-07 | Low | Website | Download page scrolled sideways 17–53 px on phone/tablet widths (all three engines) | 40-character commit ID in a flex item could not wrap | `min-width: 0` and `overflow-wrap: anywhere` for facts | `9270ce6`; Website run 72 green |
+
+### Found after the independent rc.5 audit (13 December 2026)
+
+| ID | Severity / status | Area | Symptom | Root cause | Fix | Evidence |
+|---|---|---|---|---|---|---|
+| DEF-RC5-08 | Medium — **open (fix proposed, awaiting owner OK)** | Record panel | Under "More options", the "More options" header and the section titles Camera, Microphone, Video and After recording are **black on the dark panel** (1.29:1; pixels sampled from the run 200 screenshot: #000000 on #1F2024). Missed by the rc.5 QA because the audit had no contrast check | WPF's default Expander style sets `Foreground` to the system text colour (black), overriding the theme colour for its header and content | Proposed: give the Expander the theme's `TextBrush` | Run 200 UI audit, all scalings |
+| DEF-RC5-09 | Low — **open (fix proposed, awaiting owner OK)** | Installer | Setup or uninstall refuses with "SnapForgeEditor.exe is still in use" when started within about a second of a SnapForge process exiting. CI runs 196, 197 and 199 (three different steps); runs 198, 200 and 201 passed. First seen on runner image 20261207 (run 187 used 20261123) | Setup checks the lock once and gives up at once; something on the new image (likely the antivirus scan of a just-run .exe) holds the file briefly after exit | Proposed: when no SnapForge is running, re-check for up to 10 s before refusing | Runs 196/197/199 installer logs |
+| DEF-RC5-10 | Low — open | Editor, recording | Near-miss contrast: "Sanitize…" (#FF7A30 on #453825, 4.38:1) and "✓ Recording saved" (#2EA043 on #26282D, 4.37:1), minimum 4.5:1 | Accent colours on dark surfaces | Not fixed; owner decision (design colours) | Run 200 UI audit |
+
+**DEF-RC2-07 update (runs 196–201).** Run 197 failed `toolbar-not-recorded` with a new variant: both test windows painted
+in 29 / 18 ms, the excluded pass was correct (100 % background), but the **control** pass (exclusion off) also recorded
+94.2 % background, so the check could not prove itself and failed. Same family as DEF-RC3-06 (the strip not reaching the
+screen in the CI session). Runs 196, 198, 199, 200, 201 passed. No check loosened. Stays open.

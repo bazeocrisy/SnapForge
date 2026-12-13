@@ -22,6 +22,12 @@ For each level, CI changes the runner's display scaling live (the same setting a
 | 200 % | 192 | unverified | unverified | ⏸ **unverified.** At 1920×1080, Windows only allows up to 175 %, and the runner offers no larger display mode. CI attempted it and Windows stayed at 175 %. The run reports this as UNVERIFIED, never as passed. |
 | Mixed DPI (two monitors at different scaling) | — | — | — | ⛔ blocked: the runner has one display |
 
+> **Correction after the independent audit (13 December 2026, run 200, commit `771d551`).** "0 WARN" above was weaker
+> evidence than it reads: the audit had no contrast check, several filters were too broad, and only FAIL fails CI.
+> With the filters tightened and a WCAG contrast check added, every verified scaling shows **0 FAIL, 30 WARN, all low
+> contrast**, including one real defect this table missed: black text on the dark Record panel under "More options"
+> (DEF-RC5-08). Details: [`AUDIT-RESPONSE-rc.5.md`](AUDIT-RESPONSE-rc.5.md). Only FAIL findings gate CI; WARN findings are listed for review.
+
 **What each audited screen is checked for, at every scaling level:**
 
 * **Text size:** no text smaller than **12 DIP** (12 px at 100 %, 18 px at 150 %, 21 px at 175 %).
