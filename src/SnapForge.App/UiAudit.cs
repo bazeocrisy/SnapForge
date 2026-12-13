@@ -509,11 +509,14 @@ internal static class UiAudit
         var layers = new List<(Color Color, double Alpha)>();
         for (DependencyObject? d = tb; d is not null; d = VisualTreeHelper.GetParent(d))
         {
-            Brush? bg = d switch { Panel p => p.Background, Border b => b.Background, Control c => c.Background, TextBlock t when t != tb => t.Background, _ => null };
-            if (bg is SolidColorBrush sb && sb.Color.A * sb.Opacity > 0)
+            // Only elements that actually paint a background: a Control's own Background is just a value its template may
+            // or may not use (the app's templates draw a transparent Border instead), so it is not read; the Border or
+            // Panel in the template that paints it is reached by this walk anyway.
+            Brush? bg = d switch { Panel p => p.Background, Border b => b.Background, TextBlock t when t != tb => t.Background, _ => null };
+            if (bg is SolidColorBrush sb && sb.Color.A * sb.Opacity * ((UIElement)d).Opacity > 0)
             {
                 foundBackground = true;
-                double alpha = sb.Color.A / 255.0 * sb.Opacity;
+                double alpha = sb.Color.A / 255.0 * sb.Opacity * ((UIElement)d).Opacity;
                 layers.Add((sb.Color, alpha));
                 if (alpha >= 0.999)
                 {
