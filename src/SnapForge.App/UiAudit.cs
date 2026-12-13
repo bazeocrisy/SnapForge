@@ -46,6 +46,8 @@ internal static class UiAudit
     private sealed record Finding(string Severity, string State, string Element, string Problem);
 
     private static readonly Dictionary<string, int> TabStops = [];
+    private static int ContrastMeasured;
+    private static int ContrastUnmeasured;
 
     private sealed record StateRecord(string State, string Screenshot, double WindowDpiScale, double MonitorDpiScale, string Bounds, int Texts, int Controls, int Fails, int Warns);
 
@@ -81,6 +83,7 @@ internal static class UiAudit
             minFontDip = MinFontDip,
             states = States,
             tabStops = TabStops,
+            contrast = new { measured = ContrastMeasured, notMeasurable = ContrastUnmeasured },
             findings = Findings,
             fails,
             warns,
@@ -274,6 +277,27 @@ internal static class UiAudit
 
         settings.Close();
 
+        // The Record panel, recording controls and saved message exactly as shipped: excluded from screen capture. Exclusion
+        // changes only what a screen capture sees, not the layout, so these passes measure everything except a screenshot
+        // (it would be blank). The passes after them turn exclusion off only to add the screenshot (audit F3).
+        var shippedStudio = new Video.StudioWindow(services, listCameras: () => []);
+        shippedStudio.Show();
+        ScreenshotTour.Pump(600);
+        Audit(shippedStudio, "record-panel-as-shipped", screenshot: false);
+        shippedStudio.Close();
+        var shippedBar = new Video.RecordingToolbar("1920×1080 · 30 FPS", true, true, true, "Shift+F10", "Shift+F9", excludeFromCapture: true, cameraOverlay: true);
+        shippedBar.SetPreview(available: true, visible: true);
+        shippedBar.Show();
+        shippedBar.Update(TimeSpan.FromSeconds(83), false, 0.3f, 0.5f);
+        ScreenshotTour.Pump(1200);
+        Audit(shippedBar, "recording-controls-as-shipped", screenshot: false, keyboard: false);
+        shippedBar.Close();
+        var shippedSaved = new Video.RecordingSavedWindow("Recording saved", "Recording saved: 0:01:23, 1920×1080.", Guid.NewGuid(), null, ok: true, excludeFromCapture: true);
+        shippedSaved.Show();
+        ScreenshotTour.Pump(500);
+        Audit(shippedSaved, "recording-saved-as-shipped", screenshot: false, keyboard: false);
+        shippedSaved.Close();
+
         // Record panel (Camera and Mic off, and with More options open), recording controls, saved message, preview.
         var studio = new Video.StudioWindow(services, listCameras: () => []) { ExcludeFromCapture = false };
         studio.Show();
@@ -430,6 +454,7 @@ internal static class UiAudit
             return;
         }
 
+        CheckContrast(tb, state, label);
         var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
         var ft = new FormattedText(tb.Text, CultureInfo.CurrentUICulture, tb.FlowDirection, typeface, tb.FontSize, Brushes.Black, ppd);
         if (tb.TextWrapping == TextWrapping.NoWrap)
@@ -437,9 +462,9 @@ internal static class UiAudit
             if (ft.Width > tb.ActualWidth + 1.5)
             {
                 bool trimmed = tb.TextTrimming != TextTrimming.None;
-                if (trimmed && HasToolTip(tb, root))
+                if (trimmed && ToolTipShowsFullText(tb))
                 {
-                    return; // shortened on purpose; the full text is in the tooltip
+                    return; // shortened on purpose; the full text is in this text's own tooltip
                 }
 
                 Findings.Add(new Finding(trimmed ? "WARN" : "FAIL", state, $"text \"{label}\"",
@@ -460,24 +485,109 @@ internal static class UiAudit
         CheckInside(tb, root, rootRect, state, $"text \"{label}\"");
     }
 
-    private static void CheckControl(Control c, FrameworkElement root, Rect rootRect, string state)
+    /// <summary>
+    /// WCAG 2.2 contrast (1.4.3): at least 4.5:1, or 3:1 for large text (24 DIP, or 18.67 DIP bold). The text colour is
+    /// faded by the Opacity of the text and of its ancestors up to the nearest background, then compared with that
+    /// background, with partly transparent backgrounds blended over the next one down. Disabled text is exempt (as in WCAG).
+    /// Text over a gradient or image is not judged and is counted as "contrast not measurable" (audit F3).
+    /// </summary>
+    private static void CheckContrast(TextBlock tb, string state, string label)
     {
-        // Parts of another control's template (a ComboBox's drop-down button, a ScrollBar's arrows) are announced as part of
-        // that control, which is checked itself.
-        if (c.TemplatedParent is Control)
+        if (!tb.IsEnabled)
         {
             return;
         }
 
+        if (tb.Foreground is not SolidColorBrush fgBrush)
+        {
+            ContrastUnmeasured++;
+            return;
+        }
+
+        double fgAlpha = fgBrush.Color.A / 255.0 * fgBrush.Opacity;
+        bool foundBackground = false;
+        var layers = new List<(Color Color, double Alpha)>();
+        for (DependencyObject? d = tb; d is not null; d = VisualTreeHelper.GetParent(d))
+        {
+            Brush? bg = d switch { Panel p => p.Background, Border b => b.Background, Control c => c.Background, TextBlock t when t != tb => t.Background, _ => null };
+            if (bg is SolidColorBrush sb && sb.Color.A * sb.Opacity > 0)
+            {
+                foundBackground = true;
+                double alpha = sb.Color.A / 255.0 * sb.Opacity;
+                layers.Add((sb.Color, alpha));
+                if (alpha >= 0.999)
+                {
+                    break;
+                }
+            }
+            else if (bg is not null and not SolidColorBrush)
+            {
+                ContrastUnmeasured++;
+                return;
+            }
+            else if (!foundBackground && d is UIElement u)
+            {
+                fgAlpha *= u.Opacity;
+            }
+        }
+
+        if (layers.Count == 0 || layers[^1].Alpha < 0.999)
+        {
+            ContrastUnmeasured++;
+            return;
+        }
+
+        (double r, double g, double b) back = (layers[^1].Color.R, layers[^1].Color.G, layers[^1].Color.B);
+        for (int i = layers.Count - 2; i >= 0; i--)
+        {
+            back = Blend(layers[i].Color, layers[i].Alpha, back);
+        }
+
+        (double r, double g, double b) fore = Blend(fgBrush.Color, fgAlpha, back);
+        double l1 = Luminance(fore), l2 = Luminance(back);
+        double ratio = (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+        bool large = tb.FontSize >= 24 || (tb.FontSize >= 18.66 && tb.FontWeight.ToOpenTypeWeight() >= 700);
+        double minimum = large ? 3.0 : 4.5;
+        ContrastMeasured++;
+        if (ratio < minimum - 0.005)
+        {
+            Findings.Add(new Finding("WARN", state, $"text \"{label}\"", $"low contrast: {ratio:0.00}:1 (minimum {minimum:0.#}:1) — {Hex(fore)} on {Hex(back)}"));
+        }
+
+        static (double, double, double) Blend(Color c, double a, (double r, double g, double b) under) =>
+            ((c.R * a) + (under.r * (1 - a)), (c.G * a) + (under.g * (1 - a)), (c.B * a) + (under.b * (1 - a)));
+
+        static double Channel(double v)
+        {
+            v /= 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+
+        static double Luminance((double r, double g, double b) c) => (0.2126 * Channel(c.r)) + (0.7152 * Channel(c.g)) + (0.0722 * Channel(c.b));
+
+        static string Hex((double r, double g, double b) c) => $"#{(int)Math.Round(c.r):X2}{(int)Math.Round(c.g):X2}{(int)Math.Round(c.b):X2}";
+    }
+
+    private static void CheckControl(Control c, FrameworkElement root, Rect rootRect, string state)
+    {
         string name = AutomationProperties.GetName(c);
         string label = !string.IsNullOrWhiteSpace(name) ? name : c is ContentControl { Content: string s } ? s.Replace("_", string.Empty, StringComparison.Ordinal) : c is HeaderedContentControl { Header: string h } ? h : string.Empty;
-        if (string.IsNullOrWhiteSpace(label) && c is not TextBoxBase && c is not ScrollBar && !HasVisibleText(c) && c.GetType().Name is not ("RepeatButton" or "Thumb"))
+        if (string.IsNullOrWhiteSpace(label) && !IsFrameworkPart(c) && c is not TextBoxBase && c is not ScrollBar && !HasVisibleText(c) && c.GetType().Name is not ("RepeatButton" or "Thumb"))
         {
             Findings.Add(new Finding("WARN", state, c.GetType().Name, "no accessible name (screen readers announce nothing useful)"));
         }
 
         CheckInside(c, root, rootRect, state, $"{c.GetType().Name} \"{Short(label)}\"");
     }
+
+    /// <summary>
+    /// The drop-down button of a ComboBox, the arrows and thumb of a ScrollBar or Slider, the header button of an Expander:
+    /// screen readers announce them as part of that control, which is checked itself. Only these part types inside these
+    /// control types are exempt from the accessible-name check, nothing else (audit F2).
+    /// </summary>
+    private static bool IsFrameworkPart(Control c) =>
+        c is ToggleButton or RepeatButton or Thumb or ScrollBar or TextBox
+        && c.TemplatedParent is ComboBox or ScrollBar or ScrollViewer or Slider or Expander;
 
     /// <summary>An element partly outside the visible part of its window (and not inside a scrolling area) is unusable.</summary>
     private static void CheckInside(FrameworkElement e, FrameworkElement root, Rect rootRect, string state, string label)
@@ -547,7 +657,7 @@ internal static class UiAudit
                 Keyboard.Focus(start);
                 for (int i = 0; i < 40; i++)
                 {
-                    if (Keyboard.FocusedElement is not UIElement u || !PressArrow(u, key) || Keyboard.FocusedElement is not RadioButton r || !arrowed.Add(r))
+                    if (Keyboard.FocusedElement is not UIElement u || !PressArrow(u, key) || Keyboard.FocusedElement is not RadioButton r || !SameGroup(start, r) || !arrowed.Add(r))
                     {
                         break;
                     }
@@ -593,11 +703,28 @@ internal static class UiAudit
         return !ReferenceEquals(before, Keyboard.FocusedElement);
     }
 
-    private static bool HasToolTip(FrameworkElement e, FrameworkElement root)
+    /// <summary>
+    /// A shortened text is acceptable only when its own tooltip (on the text itself, or on the control whose template
+    /// shows it) contains the whole text. A tooltip further up — say on a whole list item — does not count (audit F1).
+    /// </summary>
+    /// <summary>WPF groups options by GroupName, or by parent when no GroupName is set. Arrowing into another group does not count (audit F3).</summary>
+    private static bool SameGroup(RadioButton a, RadioButton b) =>
+        string.IsNullOrEmpty(a.GroupName) && string.IsNullOrEmpty(b.GroupName)
+            ? ReferenceEquals(a.Parent, b.Parent)
+            : string.Equals(a.GroupName, b.GroupName, StringComparison.Ordinal);
+
+    private static bool ToolTipShowsFullText(TextBlock tb)
     {
-        for (DependencyObject? d = e; d is not null && d != root; d = VisualTreeHelper.GetParent(d))
+        foreach (DependencyObject? d in new[] { tb, tb.TemplatedParent })
         {
-            if (d is FrameworkElement { ToolTip: not null })
+            string? tip = d is FrameworkElement f ? f.ToolTip switch
+            {
+                string s => s,
+                ToolTip { Content: string s } => s,
+                TextBlock t => t.Text,
+                _ => null,
+            } : null;
+            if (tip is not null && tip.Contains(tb.Text, StringComparison.Ordinal))
             {
                 return true;
             }

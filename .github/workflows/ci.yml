@@ -799,9 +799,26 @@ jobs:
           }
           $summary | Format-Table -AutoSize | Out-String | Write-Output
           $summary | ConvertTo-Json | Set-Content ui-audit\summary.json
+          # WARN findings by kind at each scaling (listed for review; see the gate below), and contrast coverage.
+          foreach ($scale in 100, 125, 150, 175, 200) {
+            $r = Get-Content "ui-audit\$scale\ui-audit.json" -Raw | ConvertFrom-Json
+            $kinds = $r.findings | Where-Object Severity -eq 'WARN' | Group-Object { ($_.Problem -split '[:(]')[0].Trim() } | Sort-Object Count -Descending | ForEach-Object { "$($_.Count) $($_.Name)" }
+            Write-Output "UIAUDIT WARN-KINDS $scale%: $(if ($kinds) { $kinds -join '; ' } else { 'none' }); contrast measured for $($r.contrast.measured) texts, not measurable for $($r.contrast.notMeasurable)"
+          }
+          # Keyboard: the number of Tab stops in each screen should not depend on the display scaling.
+          $tabs = @{}
+          foreach ($scale in 100, 125, 150, 175, 200) { $tabs[$scale] = (Get-Content "ui-audit\$scale\ui-audit.json" -Raw | ConvertFrom-Json).tabStops }
+          $diff = 0
+          foreach ($st in $tabs[100].PSObject.Properties.Name) {
+            $counts = foreach ($scale in 100, 125, 150, 175, 200) { "$scale%=$($tabs[$scale].$st)" }
+            if (@($counts | ForEach-Object { ($_ -split '=')[1] } | Select-Object -Unique).Count -gt 1) { $diff++; Write-Output "UIAUDIT TABSTOPS-DIFFER [$st] $($counts -join ', ')" }
+          }
+          Write-Output "UIAUDIT TABSTOPS $($tabs[100].PSObject.Properties.Name.Count) screens compared across scalings, $diff differ"
           [void][SfDisplay]::SetScale(100)
           # Gate: every scaling the runner could apply must be free of FAIL findings (clipped text, controls or windows
-          # off the screen, keyboard focus lost). WARN findings are listed for review but do not fail the build.
+          # off the screen, keyboard focus lost). ONLY FAIL gates: WARN findings (small text, low contrast, truncation with an
+          # ellipsis, missing accessible names, keys) and differing Tab-stop counts are listed above for review and do NOT
+          # fail the build.
           $bad = @($summary | Where-Object { $_.verified -and $_.fail -gt 0 })
           if (@($summary | Where-Object verified).Count -lt 3) { throw "fewer than three display scalings could be verified on this runner" }
           if ($bad.Count -gt 0) { throw "UI audit FAIL findings at $(($bad | ForEach-Object { "$($_.scale)%" }) -join ', ')" }
